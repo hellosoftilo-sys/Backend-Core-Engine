@@ -1,10 +1,13 @@
 import { registerAs } from '@nestjs/config';
 
+export type StorageProviderType = 'local' | 'cloudinary' | 's3';
+
 export interface AppConfig {
   nodeEnv: string;
   isProduction: boolean;
   port: number;
   appName: string;
+  appUrl: string;
   frontendUrl: string;
   features: {
     allowPublicRegistration: boolean;
@@ -35,6 +38,28 @@ export interface AppConfig {
     pass: string;
     from: string;
     secure: boolean;
+  };
+  storage: {
+    provider: StorageProviderType;
+    maxFileSizeMb: number;
+    maxFileSizeBytes: number;
+    local: {
+      uploadDir: string;
+      appUrl: string;
+    };
+    cloudinary: {
+      cloudName: string;
+      apiKey: string;
+      apiSecret: string;
+    };
+    s3: {
+      bucket: string;
+      region: string;
+      accessKeyId: string;
+      secretAccessKey: string;
+      endpoint?: string;
+      publicUrl?: string;
+    };
   };
 }
 
@@ -70,11 +95,21 @@ export const appConfig = registerAs('app', (): AppConfig => {
       ? cookieSecureEnv.toLowerCase() === 'true' || cookieSecureEnv === '1'
       : isProduction;
 
+  const port = Number(process.env.PORT ?? 3000);
+  const appUrl = (process.env.APP_URL || `http://localhost:${port}`).replace(
+    /\/+$/,
+    '',
+  );
+  const storageProvider = (process.env.STORAGE_PROVIDER ??
+    'local') as StorageProviderType;
+  const maxFileSizeMb = Number(process.env.MAX_FILE_SIZE_MB ?? 10);
+
   return {
     nodeEnv,
     isProduction,
-    port: Number(process.env.PORT ?? 3000),
+    port,
     appName: process.env.APP_NAME ?? 'FDE Core Engine',
+    appUrl,
     frontendUrl: origins[0] ?? 'http://localhost:3001',
     features: {
       allowPublicRegistration:
@@ -109,6 +144,28 @@ export const appConfig = registerAs('app', (): AppConfig => {
       secure:
         (process.env.SMTP_SECURE ?? 'false').toLowerCase() === 'true' ||
         process.env.SMTP_SECURE === '1',
+    },
+    storage: {
+      provider: storageProvider,
+      maxFileSizeMb,
+      maxFileSizeBytes: Math.round(maxFileSizeMb * 1024 * 1024),
+      local: {
+        uploadDir: process.env.LOCAL_UPLOAD_DIR?.trim() || 'uploads',
+        appUrl,
+      },
+      cloudinary: {
+        cloudName: process.env.CLOUDINARY_CLOUD_NAME?.trim() ?? '',
+        apiKey: process.env.CLOUDINARY_API_KEY?.trim() ?? '',
+        apiSecret: process.env.CLOUDINARY_API_SECRET?.trim() ?? '',
+      },
+      s3: {
+        bucket: process.env.AWS_S3_BUCKET?.trim() ?? '',
+        region: process.env.AWS_S3_REGION?.trim() ?? '',
+        accessKeyId: process.env.AWS_ACCESS_KEY_ID?.trim() ?? '',
+        secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY?.trim() ?? '',
+        endpoint: process.env.AWS_S3_ENDPOINT?.trim() || undefined,
+        publicUrl: process.env.AWS_S3_PUBLIC_URL?.trim() || undefined,
+      },
     },
   };
 });

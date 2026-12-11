@@ -47,7 +47,69 @@ export const envSchema = z.object({
 
   OBSERVE_APP_KEY: z.string().optional().default(''),
   OBSERVE_APP_SECRET: z.string().optional().default(''),
-});
+
+  // Media & Storage
+  STORAGE_PROVIDER: z.enum(['local', 'cloudinary', 's3']).default('local'),
+  MAX_FILE_SIZE_MB: z.coerce.number().positive().default(10),
+
+  LOCAL_UPLOAD_DIR: z.string().trim().min(1).default('uploads'),
+  APP_URL: z
+    .string()
+    .trim()
+    .optional()
+    .refine((val) => !val || /^https?:\/\/.+/.test(val), {
+      message: 'APP_URL must be a valid HTTP/HTTPS URL',
+    }),
+
+  CLOUDINARY_CLOUD_NAME: z.string().trim().optional().default(''),
+  CLOUDINARY_API_KEY: z.string().trim().optional().default(''),
+  CLOUDINARY_API_SECRET: z.string().trim().optional().default(''),
+
+  AWS_S3_BUCKET: z.string().trim().optional().default(''),
+  AWS_S3_REGION: z.string().trim().optional().default(''),
+  AWS_ACCESS_KEY_ID: z.string().trim().optional().default(''),
+  AWS_SECRET_ACCESS_KEY: z.string().trim().optional().default(''),
+  AWS_S3_ENDPOINT: z.string().trim().optional().default(''),
+  AWS_S3_PUBLIC_URL: z.string().trim().optional().default(''),
+})
+  .superRefine((env, ctx) => {
+    if (env.STORAGE_PROVIDER === 'cloudinary') {
+      const required = [
+        'CLOUDINARY_CLOUD_NAME',
+        'CLOUDINARY_API_KEY',
+        'CLOUDINARY_API_SECRET',
+      ] as const;
+
+      for (const key of required) {
+        if (!env[key]) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [key],
+            message: `${key} is required when STORAGE_PROVIDER is "cloudinary"`,
+          });
+        }
+      }
+    }
+
+    if (env.STORAGE_PROVIDER === 's3') {
+      const required = [
+        'AWS_S3_BUCKET',
+        'AWS_S3_REGION',
+        'AWS_ACCESS_KEY_ID',
+        'AWS_SECRET_ACCESS_KEY',
+      ] as const;
+
+      for (const key of required) {
+        if (!env[key]) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [key],
+            message: `${key} is required when STORAGE_PROVIDER is "s3"`,
+          });
+        }
+      }
+    }
+  });
 
 export type EnvConfig = z.infer<typeof envSchema>;
 

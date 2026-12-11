@@ -8,6 +8,7 @@ import { PrismaModule } from './database/prisma.module.js';
 import { AiGatewayModule } from './modules/ai-gateway/ai-gateway.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { DashboardModule } from './modules/dashboard/dashboard.module.js';
+import { MediaModule } from './modules/media/media.module.js';
 import { UsersModule } from './modules/users/users.module.js';
 
 @Module({
@@ -25,6 +26,7 @@ import { UsersModule } from './modules/users/users.module.js';
     UsersModule,
     DashboardModule,
     AiGatewayModule,
+    MediaModule,
   ],
   providers: [
     {
@@ -54,6 +56,7 @@ import { UsersModule } from './modules/users/users.module.js';
     UsersModule,
     DashboardModule,
     AiGatewayModule,
+    MediaModule,
   ],
 })
 export class CoreModule {}

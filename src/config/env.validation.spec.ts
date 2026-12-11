@@ -39,4 +39,48 @@ describe('validateEnv', () => {
       }),
     ).toThrow(/JWT_ACCESS_SECRET/);
   });
+
+  it('defaults STORAGE_PROVIDER to local and MAX_FILE_SIZE_MB to 10', () => {
+    const result = validateEnv(validEnv);
+    expect(result.STORAGE_PROVIDER).toBe('local');
+    expect(result.MAX_FILE_SIZE_MB).toBe(10);
+    expect(result.LOCAL_UPLOAD_DIR).toBe('uploads');
+  });
+
+  it('requires Cloudinary credentials when STORAGE_PROVIDER is cloudinary', () => {
+    expect(() =>
+      validateEnv({
+        ...validEnv,
+        STORAGE_PROVIDER: 'cloudinary',
+      }),
+    ).toThrow(/CLOUDINARY_CLOUD_NAME/);
+
+    const result = validateEnv({
+      ...validEnv,
+      STORAGE_PROVIDER: 'cloudinary',
+      CLOUDINARY_CLOUD_NAME: 'demo',
+      CLOUDINARY_API_KEY: 'key',
+      CLOUDINARY_API_SECRET: 'secret',
+    });
+    expect(result.STORAGE_PROVIDER).toBe('cloudinary');
+  });
+
+  it('requires S3 credentials when STORAGE_PROVIDER is s3', () => {
+    expect(() =>
+      validateEnv({
+        ...validEnv,
+        STORAGE_PROVIDER: 's3',
+      }),
+    ).toThrow(/AWS_S3_BUCKET/);
+
+    const result = validateEnv({
+      ...validEnv,
+      STORAGE_PROVIDER: 's3',
+      AWS_S3_BUCKET: 'my-bucket',
+      AWS_S3_REGION: 'us-east-1',
+      AWS_ACCESS_KEY_ID: 'access-key',
+      AWS_SECRET_ACCESS_KEY: 'secret-key',
+    });
+    expect(result.STORAGE_PROVIDER).toBe('s3');
+  });
 });
