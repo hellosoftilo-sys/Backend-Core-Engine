@@ -1,0 +1,42 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  SUPER_ADMIN
+  ADMIN
+  USER
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  BLOCKED
+}
+
+model User {
+  id                   String     @id @default(uuid())
+  email                String     @unique
+  name                 String
+  phone                String?
+  avatar               String?
+  passwordHash         String     @map("password_hash")
+  role                 Role       @default(USER)
+  status               UserStatus @default(ACTIVE)
+  mustChangePassword   Boolean    @default(false) @map("must_change_password")
+  refreshTokenHash     String?    @map("refresh_token_hash")
+  resetTokenHash       String?    @map("reset_token_hash")
+  resetTokenExpiresAt  DateTime?  @map("reset_token_expires_at")
+  lastLoginAt          DateTime?  @map("last_login_at")
+  createdAt            DateTime   @default(now()) @map("created_at")
+  updatedAt            DateTime   @updatedAt @map("updated_at")
+
+  @@index([role])
+  @@index([status])
+  @@map("users")
+}
