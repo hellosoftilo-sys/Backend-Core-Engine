@@ -5,7 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import * as bcrypt from 'bcrypt';
+import * as bcrypt from 'bcryptjs';
 import { randomBytes } from 'node:crypto';
 import { Prisma, Role, UserStatus } from '../../../generated/prisma/client.js';
 import type { AuthenticatedUser } from '../../common/decorators/index.js';
