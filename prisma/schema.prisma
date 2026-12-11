@@ -1,0 +1,194 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  SUPER_ADMIN
+  ADMIN
+  USER
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  BLOCKED
+}
+
+enum PermissionEffect {
+  ALLOW
+  DENY
+}
+
+model User {
+  id                   String           @id @default(uuid())
+  email                String           @unique
+  name                 String
+  phone                String?
+  avatar               String?
+  passwordHash         String           @map("password_hash")
+  role                 Role             @default(USER)
+  customRoleId         String?          @map("custom_role_id")
+  customRole           CustomRole?      @relation(fields: [customRoleId], references: [id], onDelete: SetNull)
+  status               UserStatus       @default(ACTIVE)
+  mustChangePassword   Boolean          @default(false) @map("must_change_password")
+  refreshTokenHash     String?          @map("refresh_token_hash")
+  resetTokenHash       String?          @map("reset_token_hash")
+  resetTokenExpiresAt  DateTime?        @map("reset_token_expires_at")
+  lastLoginAt          DateTime?        @map("last_login_at")
+  createdAt            DateTime         @default(now()) @map("created_at")
+  updatedAt            DateTime         @updatedAt @map("updated_at")
+  auditLogs            AuditLog[]
+  userPermissions      UserPermission[]
+  notifications        Notification[]
+  pushSubscriptions    PushSubscription[]
+
+  @@index([role])
+  @@index([customRoleId])
+  @@index([status])
+  @@map("users")
+}
+
+model CustomRole {
+  id          String           @id @default(uuid())
+  name        String           @unique
+  slug        String           @unique
+  description String?
+  isSystem    Boolean          @default(false)
+  permissions RolePermission[]
+  users       User[]
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  @@map("custom_roles")
+}
+
+model Permission {
+  id              String           @id @default(uuid())
+  key             String           @unique // e.g., "users.view", "sales.create"
+  module          String           // e.g., "Users", "Sales"
+  label           String           // e.g., "View Users", "Create Sales"
+  description     String?
+  rolePermissions RolePermission[]
+  userPermissions UserPermission[]
+  createdAt       DateTime         @default(now())
+
+  @@index([module])
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+  role         CustomRole @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model UserPermission {
+  userId       String
+  permissionId String
+  effect       PermissionEffect @default(ALLOW)
+  user         User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  permission   Permission       @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([userId, permissionId])
+  @@map("user_permissions")
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  actorId    String?
+  actor      User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  actorEmail String?
+  action     String
+  entity     String
+  entityId   String?
+  method     String
+  path       String
+  oldData    Json?
+  newData    Json?
+  ipAddress  String?
+  userAgent  String?
+  statusCode Int      @default(200)
+  createdAt  DateTime @default(now())
+
+  @@index([actorId])
+  @@index([entity])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+enum NotificationChannel {
+  IN_APP
+  EMAIL
+  PUSH
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  message   String
+  type      String   @default("INFO") // "INFO", "SUCCESS", "WARNING", "ERROR"
+  link      String?
+  isRead    Boolean  @default(false)
+  metadata  Json?
+  createdAt DateTime @default(now())
+
+  @@index([userId, isRead])
+  @@index([createdAt])
+  @@map("notifications")
+}
+
+model PushSubscription {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@map("push_subscriptions")
+}
+
+model EmailTemplate {
+  id              String   @id @default(uuid())
+  eventKey        String   @unique // e.g., "USER_WELCOME", "PASSWORD_RESET", "SYSTEM_ALERT"
+  name            String
+  subject         String
+  bodyHtml        String   @db.Text
+  variables       String[] // Available placeholders, e.g. ["userName", "appName", "link"]
+  isActive        Boolean  @default(true)
+  recipientEmails String[] // Extra static admin/team emails notified whenever this event fires
+  ccEmails        String[]
+  bccEmails       String[]
+  updatedAt       DateTime @updatedAt
+
+  @@map("email_templates")
+}
+
+model MailConfig {
+  id            String   @id @default("default")
+  host          String
+  port          Int      @default(587)
+  secure        Boolean  @default(false)
+  username      String
+  encryptedPass String   // AES-256-GCM encrypted using JWT_SECRET / APP_ENCRYPTION_KEY
+  fromName      String
+  fromEmail     String
+  isEnabled     Boolean  @default(true)
+  updatedAt     DateTime @updatedAt
+
+  @@map("mail_configs")
+}
