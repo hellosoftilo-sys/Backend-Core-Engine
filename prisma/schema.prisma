@@ -19,27 +19,85 @@ enum UserStatus {
   BLOCKED
 }
 
+enum PermissionEffect {
+  ALLOW
+  DENY
+}
+
 model User {
-  id                   String     @id @default(uuid())
-  email                String     @unique
+  id                   String           @id @default(uuid())
+  email                String           @unique
   name                 String
   phone                String?
   avatar               String?
-  passwordHash         String     @map("password_hash")
-  role                 Role       @default(USER)
-  status               UserStatus @default(ACTIVE)
-  mustChangePassword   Boolean    @default(false) @map("must_change_password")
-  refreshTokenHash     String?    @map("refresh_token_hash")
-  resetTokenHash       String?    @map("reset_token_hash")
-  resetTokenExpiresAt  DateTime?  @map("reset_token_expires_at")
-  lastLoginAt          DateTime?  @map("last_login_at")
-  createdAt            DateTime   @default(now()) @map("created_at")
-  updatedAt            DateTime   @updatedAt @map("updated_at")
+  passwordHash         String           @map("password_hash")
+  role                 Role             @default(USER)
+  customRoleId         String?          @map("custom_role_id")
+  customRole           CustomRole?      @relation(fields: [customRoleId], references: [id], onDelete: SetNull)
+  status               UserStatus       @default(ACTIVE)
+  mustChangePassword   Boolean          @default(false) @map("must_change_password")
+  refreshTokenHash     String?          @map("refresh_token_hash")
+  resetTokenHash       String?          @map("reset_token_hash")
+  resetTokenExpiresAt  DateTime?        @map("reset_token_expires_at")
+  lastLoginAt          DateTime?        @map("last_login_at")
+  createdAt            DateTime         @default(now()) @map("created_at")
+  updatedAt            DateTime         @updatedAt @map("updated_at")
   auditLogs            AuditLog[]
+  userPermissions      UserPermission[]
 
   @@index([role])
+  @@index([customRoleId])
   @@index([status])
   @@map("users")
+}
+
+model CustomRole {
+  id          String           @id @default(uuid())
+  name        String           @unique
+  slug        String           @unique
+  description String?
+  isSystem    Boolean          @default(false)
+  permissions RolePermission[]
+  users       User[]
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  @@map("custom_roles")
+}
+
+model Permission {
+  id              String           @id @default(uuid())
+  key             String           @unique // e.g., "users.view", "sales.create"
+  module          String           // e.g., "Users", "Sales"
+  label           String           // e.g., "View Users", "Create Sales"
+  description     String?
+  rolePermissions RolePermission[]
+  userPermissions UserPermission[]
+  createdAt       DateTime         @default(now())
+
+  @@index([module])
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+  role         CustomRole @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model UserPermission {
+  userId       String
+  permissionId String
+  effect       PermissionEffect @default(ALLOW)
+  user         User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  permission   Permission       @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([userId, permissionId])
+  @@map("user_permissions")
 }
 
 model AuditLog {

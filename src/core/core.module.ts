@@ -11,6 +11,8 @@ import { AuditLogModule } from './modules/audit-log/audit-log.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { DashboardModule } from './modules/dashboard/dashboard.module.js';
 import { MediaModule } from './modules/media/media.module.js';
+import { PermissionsGuard } from './modules/permissions/permissions.guard.js';
+import { PermissionsModule } from './modules/permissions/permissions.module.js';
 import { UsersModule } from './modules/users/users.module.js';
 
 @Module({
@@ -30,6 +32,7 @@ import { UsersModule } from './modules/users/users.module.js';
     AiGatewayModule,
     MediaModule,
     AuditLogModule,
+    PermissionsModule,
   ],
   providers: [
     {
@@ -39,6 +42,10 @@ import { UsersModule } from './modules/users/users.module.js';
     {
       provide: APP_GUARD,
       useClass: RolesGuard,
+    },
+    {
+      provide: APP_GUARD,
+      useClass: PermissionsGuard,
     },
     {
       provide: APP_GUARD,
@@ -65,6 +72,7 @@ import { UsersModule } from './modules/users/users.module.js';
     AiGatewayModule,
     MediaModule,
     AuditLogModule,
+    PermissionsModule,
   ],
 })
 export class CoreModule {}
