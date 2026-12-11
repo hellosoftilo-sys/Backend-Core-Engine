@@ -6,6 +6,8 @@ import { JwtAuthGuard, RolesGuard } from './common/guards/index.js';
 import { TransformInterceptor } from './common/interceptors/index.js';
 import { PrismaModule } from './database/prisma.module.js';
 import { AiGatewayModule } from './modules/ai-gateway/ai-gateway.module.js';
+import { AuditLogInterceptor } from './modules/audit-log/audit-log.interceptor.js';
+import { AuditLogModule } from './modules/audit-log/audit-log.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { DashboardModule } from './modules/dashboard/dashboard.module.js';
 import { MediaModule } from './modules/media/media.module.js';
@@ -27,6 +29,7 @@ import { UsersModule } from './modules/users/users.module.js';
     DashboardModule,
     AiGatewayModule,
     MediaModule,
+    AuditLogModule,
   ],
   providers: [
     {
@@ -40,6 +43,10 @@ import { UsersModule } from './modules/users/users.module.js';
     {
       provide: APP_GUARD,
       useClass: ThrottlerGuard,
+    },
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: AuditLogInterceptor,
     },
     {
       provide: APP_INTERCEPTOR,
@@ -57,6 +64,7 @@ import { UsersModule } from './modules/users/users.module.js';
     DashboardModule,
     AiGatewayModule,
     MediaModule,
+    AuditLogModule,
   ],
 })
 export class CoreModule {}

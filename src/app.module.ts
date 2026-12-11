@@ -13,7 +13,6 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
 @Module({
   imports: [
     ObserveModule.forRoot({
-      enabled: process.env.NODE_ENV === 'production',
       appKey: process.env.OBSERVE_APP_KEY ?? '',
       appSecret: process.env.OBSERVE_APP_SECRET ?? '',
       runtimeMetrics: !process.versions?.['webcontainer'],
