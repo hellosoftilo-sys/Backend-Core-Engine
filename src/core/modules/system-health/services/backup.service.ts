@@ -14,6 +14,10 @@ import { gunzip, gzip } from 'node:zlib';
 import { Prisma } from '../../../../generated/prisma/client.js';
 import { PrismaService } from '../../../database/prisma.service.js';
 import { BACKUP_FILENAME_PATTERN } from '../dto/restore-backup.dto.js';
+import {
+  buildPrismaDependencyPlan,
+  type DiscoveredPrismaModel,
+} from '../utils/prisma-dmmf-order.util.js';
 
 const gzipAsync = promisify(gzip);
 const gunzipAsync = promisify(gunzip);
@@ -23,32 +27,16 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 export type BackupTrigger = 'manual' | 'scheduled';
 
-export interface BackupRecordCounts {
-  customRoles: number;
-  permissions: number;
-  users: number;
-  rolePermissions: number;
-  userPermissions: number;
-  auditLogs: number;
-}
+export type BackupRecordCounts = Record<string, number>;
+
+export type SnapshotRow = Record<string, unknown>;
 
 export interface BackupSnapshot {
   version: 1;
   createdAt: string;
   trigger: BackupTrigger;
-  tables: {
-    customRoles: Prisma.CustomRoleCreateManyInput[];
-    permissions: Prisma.PermissionCreateManyInput[];
-    users: Prisma.UserCreateManyInput[];
-    rolePermissions: Prisma.RolePermissionCreateManyInput[];
-    userPermissions: Prisma.UserPermissionCreateManyInput[];
-    auditLogs: Array<
-      Omit<Prisma.AuditLogCreateManyInput, 'oldData' | 'newData'> & {
-        oldData?: Prisma.InputJsonValue | null;
-        newData?: Prisma.InputJsonValue | null;
-      }
-    >;
-  };
+  modelOrder?: string[];
+  tables: Record<string, SnapshotRow[]>;
 }
 
 export interface BackupMetadata {
@@ -75,6 +63,21 @@ export interface RestoreResult {
   filename: string;
   restoredAt: string;
   recordCounts: BackupRecordCounts;
+}
+
+interface DynamicPrismaDelegate {
+  findMany: () => Promise<SnapshotRow[]>;
+  deleteMany: () => Promise<unknown>;
+  createMany: (args: { data: SnapshotRow[] }) => Promise<unknown>;
+  update?: (args: {
+    where: Record<string, unknown>;
+    data: Record<string, unknown>;
+  }) => Promise<unknown>;
+}
+
+interface SelfReferencePatch {
+  where: Record<string, unknown>;
+  data: Record<string, unknown>;
 }
 
 @Injectable()
@@ -121,6 +124,7 @@ export class BackupService {
     try {
       await fs.mkdir(this.backupDir, { recursive: true });
 
+      const plan = buildPrismaDependencyPlan(this.prisma);
       const createdAt = new Date().toISOString();
       const safeTimestamp = createdAt.replace(/[:.]/g, '-');
       const filename = `backup-${trigger}-${safeTimestamp}.json.gz`;
@@ -128,37 +132,23 @@ export class BackupService {
       const tempPath = `${targetPath}.tmp`;
 
       const tables = await this.prisma.$transaction(async (tx) => {
-        const [
-          customRoles,
-          permissions,
-          users,
-          rolePermissions,
-          userPermissions,
-          auditLogs,
-        ] = await Promise.all([
-          tx.customRole.findMany(),
-          tx.permission.findMany(),
-          tx.user.findMany(),
-          tx.rolePermission.findMany(),
-          tx.userPermission.findMany(),
-          tx.auditLog.findMany(),
-        ]);
+        const txRecord = tx as unknown as Record<string, DynamicPrismaDelegate>;
+        const collected: Record<string, SnapshotRow[]> = {};
 
-        return {
-          customRoles,
-          permissions,
-          users,
-          rolePermissions,
-          userPermissions,
-          auditLogs,
-        };
+        for (const delegateKey of plan.insertOrder) {
+          const delegate = txRecord[delegateKey];
+          collected[delegateKey] = await delegate.findMany();
+        }
+
+        return collected;
       });
 
       const snapshot: BackupSnapshot = {
         version: 1,
         createdAt,
         trigger,
-        tables: tables as BackupSnapshot['tables'],
+        modelOrder: plan.insertOrder,
+        tables,
       };
 
       const compressed = await gzipAsync(
@@ -172,14 +162,10 @@ export class BackupService {
 
       await this.enforceRetentionPolicy();
 
-      const recordCounts: BackupRecordCounts = {
-        customRoles: tables.customRoles.length,
-        permissions: tables.permissions.length,
-        users: tables.users.length,
-        rolePermissions: tables.rolePermissions.length,
-        userPermissions: tables.userPermissions.length,
-        auditLogs: tables.auditLogs.length,
-      };
+      const recordCounts: BackupRecordCounts = {};
+      for (const delegateKey of plan.insertOrder) {
+        recordCounts[delegateKey] = tables[delegateKey]?.length ?? 0;
+      }
 
       this.logger.log(
         `Created ${trigger} backup ${filename} (${stat.size} bytes)`,
@@ -255,58 +241,72 @@ export class BackupService {
 
       this.validateSnapshotStructure(snapshot);
 
-      const { tables } = snapshot;
+      const plan = buildPrismaDependencyPlan(this.prisma);
+      const snapshotTableKeys = Object.keys(snapshot.tables);
+
+      for (const key of snapshotTableKeys) {
+        if (!plan.byDelegateKey[key]) {
+          this.logger.warn(
+            `Skipping unknown or legacy backup table "${key}" not present in current Prisma schema`,
+          );
+        }
+      }
+
+      const activeKeys = new Set(
+        snapshotTableKeys.filter((key) => Boolean(plan.byDelegateKey[key])),
+      );
+      const activeDeleteOrder = plan.deleteOrder.filter((key) =>
+        activeKeys.has(key),
+      );
+      const activeInsertOrder = plan.insertOrder.filter((key) =>
+        activeKeys.has(key),
+      );
 
       await this.prisma.$transaction(async (tx) => {
-        // Delete in reverse foreign-key dependency order
-        await tx.auditLog.deleteMany();
-        await tx.userPermission.deleteMany();
-        await tx.rolePermission.deleteMany();
-        await tx.user.deleteMany();
-        await tx.permission.deleteMany();
-        await tx.customRole.deleteMany();
+        const txRecord = tx as unknown as Record<string, DynamicPrismaDelegate>;
 
-        // Restore in foreign-key dependency order
-        if (tables.customRoles.length > 0) {
-          await tx.customRole.createMany({ data: tables.customRoles });
+        // 1. Delete in reverse foreign-key dependency order (children before parents)
+        for (const delegateKey of activeDeleteOrder) {
+          await txRecord[delegateKey].deleteMany();
         }
-        if (tables.permissions.length > 0) {
-          await tx.permission.createMany({ data: tables.permissions });
-        }
-        if (tables.users.length > 0) {
-          await tx.user.createMany({ data: tables.users });
-        }
-        if (tables.rolePermissions.length > 0) {
-          await tx.rolePermission.createMany({ data: tables.rolePermissions });
-        }
-        if (tables.userPermissions.length > 0) {
-          await tx.userPermission.createMany({ data: tables.userPermissions });
-        }
-        if (tables.auditLogs.length > 0) {
-          const auditLogRows: Prisma.AuditLogCreateManyInput[] =
-            tables.auditLogs.map((row) => ({
-              ...row,
-              oldData:
-                row.oldData === null || row.oldData === undefined
-                  ? Prisma.DbNull
-                  : row.oldData,
-              newData:
-                row.newData === null || row.newData === undefined
-                  ? Prisma.DbNull
-                  : row.newData,
-            }));
-          await tx.auditLog.createMany({ data: auditLogRows });
+
+        // 2. Restore in foreign-key dependency order (parents before children)
+        for (const delegateKey of activeInsertOrder) {
+          const rawRows = snapshot.tables[delegateKey];
+          if (!rawRows || rawRows.length === 0) {
+            continue;
+          }
+
+          const modelMeta = plan.byDelegateKey[delegateKey];
+          const delegate = txRecord[delegateKey];
+          const canUpdateSelfRefs =
+            modelMeta.selfReferenceFields.length > 0 &&
+            typeof delegate.update === 'function';
+
+          const { normalizedRows, selfRefPatches } =
+            this.prepareRowsForRestore(
+              rawRows,
+              modelMeta,
+              canUpdateSelfRefs,
+            );
+
+          await delegate.createMany({ data: normalizedRows });
+
+          if (canUpdateSelfRefs && selfRefPatches.length > 0) {
+            for (const patch of selfRefPatches) {
+              await delegate.update!({
+                where: patch.where,
+                data: patch.data,
+              });
+            }
+          }
         }
       });
 
-      const recordCounts: BackupRecordCounts = {
-        customRoles: tables.customRoles.length,
-        permissions: tables.permissions.length,
-        users: tables.users.length,
-        rolePermissions: tables.rolePermissions.length,
-        userPermissions: tables.userPermissions.length,
-        auditLogs: tables.auditLogs.length,
-      };
+      const recordCounts: BackupRecordCounts = {};
+      for (const delegateKey of activeInsertOrder) {
+        recordCounts[delegateKey] = snapshot.tables[delegateKey]?.length ?? 0;
+      }
 
       this.logger.warn(`Database restored from backup ${filename}`);
 
@@ -354,6 +354,96 @@ export class BackupService {
     return { deletedFiles };
   }
 
+  private prepareRowsForRestore(
+    rows: SnapshotRow[],
+    modelMeta: DiscoveredPrismaModel,
+    deferSelfReferences: boolean,
+  ): {
+    normalizedRows: SnapshotRow[];
+    selfRefPatches: SelfReferencePatch[];
+  } {
+    const selfRefPatches: SelfReferencePatch[] = [];
+
+    const normalizedRows = rows.map((row) => {
+      const normalized: SnapshotRow = { ...row };
+
+      for (const dateField of modelMeta.dateTimeFields) {
+        const val = normalized[dateField];
+        if (typeof val === 'string' && val.length > 0) {
+          const parsed = new Date(val);
+          if (!Number.isNaN(parsed.getTime())) {
+            normalized[dateField] = parsed;
+          }
+        } else if (Array.isArray(val)) {
+          normalized[dateField] = val.map((item) => {
+            if (typeof item === 'string' && item.length > 0) {
+              const parsed = new Date(item);
+              return Number.isNaN(parsed.getTime()) ? item : parsed;
+            }
+            return item;
+          });
+        }
+      }
+
+      for (const jsonField of modelMeta.jsonFields) {
+        if (
+          normalized[jsonField] === null ||
+          normalized[jsonField] === undefined
+        ) {
+          normalized[jsonField] = Prisma.DbNull;
+        }
+      }
+
+      if (deferSelfReferences) {
+        const patchData: Record<string, unknown> = {};
+        let hasSelfRef = false;
+
+        for (const fkField of modelMeta.selfReferenceFields) {
+          if (normalized[fkField] !== null && normalized[fkField] !== undefined) {
+            patchData[fkField] = normalized[fkField];
+            normalized[fkField] = null;
+            hasSelfRef = true;
+          }
+        }
+
+        if (hasSelfRef) {
+          const where = this.buildPrimaryKeyWhere(
+            normalized,
+            modelMeta.primaryKeyFields,
+          );
+          if (where) {
+            selfRefPatches.push({ where, data: patchData });
+          }
+        }
+      }
+
+      return normalized;
+    });
+
+    return { normalizedRows, selfRefPatches };
+  }
+
+  private buildPrimaryKeyWhere(
+    row: SnapshotRow,
+    primaryKeyFields: readonly string[],
+  ): Record<string, unknown> | null {
+    if (primaryKeyFields.length === 1) {
+      const pk = primaryKeyFields[0];
+      return row[pk] !== undefined ? { [pk]: row[pk] } : null;
+    }
+
+    const compositeKeyName = primaryKeyFields.join('_');
+    const compositeValue: Record<string, unknown> = {};
+    for (const pk of primaryKeyFields) {
+      if (row[pk] === undefined) {
+        return null;
+      }
+      compositeValue[pk] = row[pk];
+    }
+
+    return { [compositeKeyName]: compositeValue };
+  }
+
   private resolveSafePath(filename: string): string {
     if (!BACKUP_FILENAME_PATTERN.test(filename)) {
       throw new BadRequestException('Invalid backup filename format');
@@ -395,23 +485,26 @@ export class BackupService {
       typeof snapshot !== 'object' ||
       (snapshot as BackupSnapshot).version !== 1 ||
       !(snapshot as BackupSnapshot).tables ||
-      typeof (snapshot as BackupSnapshot).tables !== 'object'
+      typeof (snapshot as BackupSnapshot).tables !== 'object' ||
+      Array.isArray((snapshot as BackupSnapshot).tables)
     ) {
       throw new BadRequestException('Invalid backup snapshot structure');
     }
 
-    const tables = (snapshot as BackupSnapshot).tables;
-    const requiredKeys: Array<keyof BackupSnapshot['tables']> = [
-      'customRoles',
-      'permissions',
-      'users',
-      'rolePermissions',
-      'userPermissions',
-      'auditLogs',
-    ];
+    const { tables, modelOrder } = snapshot as BackupSnapshot;
 
-    for (const key of requiredKeys) {
-      if (!Array.isArray(tables[key])) {
+    if (
+      modelOrder !== undefined &&
+      (!Array.isArray(modelOrder) ||
+        modelOrder.some((entry) => typeof entry !== 'string'))
+    ) {
+      throw new BadRequestException(
+        'Backup snapshot has invalid modelOrder metadata',
+      );
+    }
+
+    for (const [key, rows] of Object.entries(tables)) {
+      if (!Array.isArray(rows)) {
         throw new BadRequestException(
           `Backup snapshot is missing valid array for table: ${key}`,
         );

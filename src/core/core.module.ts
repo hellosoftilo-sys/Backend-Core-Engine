@@ -11,6 +11,7 @@ import { AuditLogModule } from './modules/audit-log/audit-log.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { DashboardModule } from './modules/dashboard/dashboard.module.js';
 import { MediaModule } from './modules/media/media.module.js';
+import { NotificationsModule } from './modules/notifications/notifications.module.js';
 import { PermissionsGuard } from './modules/permissions/permissions.guard.js';
 import { PermissionsModule } from './modules/permissions/permissions.module.js';
 import { SystemHealthModule } from './modules/system-health/system-health.module.js';
@@ -32,6 +33,7 @@ import { UsersModule } from './modules/users/users.module.js';
     DashboardModule,
     AiGatewayModule,
     MediaModule,
+    NotificationsModule,
     AuditLogModule,
     PermissionsModule,
     SystemHealthModule,
@@ -73,6 +75,7 @@ import { UsersModule } from './modules/users/users.module.js';
     DashboardModule,
     AiGatewayModule,
     MediaModule,
+    NotificationsModule,
     AuditLogModule,
     PermissionsModule,
     SystemHealthModule,

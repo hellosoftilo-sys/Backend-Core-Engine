@@ -39,6 +39,12 @@ export interface AppConfig {
     from: string;
     secure: boolean;
   };
+  encryptionKey: string;
+  vapid: {
+    publicKey: string;
+    privateKey: string;
+    subject: string;
+  };
   storage: {
     provider: StorageProviderType;
     maxFileSizeMb: number;
@@ -144,6 +150,16 @@ export const appConfig = registerAs('app', (): AppConfig => {
       secure:
         (process.env.SMTP_SECURE ?? 'false').toLowerCase() === 'true' ||
         process.env.SMTP_SECURE === '1',
+    },
+    encryptionKey:
+      process.env.APP_ENCRYPTION_KEY?.trim() ||
+      process.env.JWT_ACCESS_SECRET ||
+      '',
+    vapid: {
+      publicKey: process.env.VAPID_PUBLIC_KEY?.trim() ?? '',
+      privateKey: process.env.VAPID_PRIVATE_KEY?.trim() ?? '',
+      subject:
+        process.env.VAPID_SUBJECT?.trim() || 'mailto:admin@fde-core.local',
     },
     storage: {
       provider: storageProvider,

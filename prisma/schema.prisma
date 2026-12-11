@@ -44,6 +44,8 @@ model User {
   updatedAt            DateTime         @updatedAt @map("updated_at")
   auditLogs            AuditLog[]
   userPermissions      UserPermission[]
+  notifications        Notification[]
+  pushSubscriptions    PushSubscription[]
 
   @@index([role])
   @@index([customRoleId])
@@ -121,4 +123,72 @@ model AuditLog {
   @@index([entity])
   @@index([createdAt])
   @@map("audit_logs")
+}
+
+enum NotificationChannel {
+  IN_APP
+  EMAIL
+  PUSH
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  message   String
+  type      String   @default("INFO") // "INFO", "SUCCESS", "WARNING", "ERROR"
+  link      String?
+  isRead    Boolean  @default(false)
+  metadata  Json?
+  createdAt DateTime @default(now())
+
+  @@index([userId, isRead])
+  @@index([createdAt])
+  @@map("notifications")
+}
+
+model PushSubscription {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@map("push_subscriptions")
+}
+
+model EmailTemplate {
+  id              String   @id @default(uuid())
+  eventKey        String   @unique // e.g., "USER_WELCOME", "PASSWORD_RESET", "SYSTEM_ALERT"
+  name            String
+  subject         String
+  bodyHtml        String   @db.Text
+  variables       String[] // Available placeholders, e.g. ["userName", "appName", "link"]
+  isActive        Boolean  @default(true)
+  recipientEmails String[] // Extra static admin/team emails notified whenever this event fires
+  ccEmails        String[]
+  bccEmails       String[]
+  updatedAt       DateTime @updatedAt
+
+  @@map("email_templates")
+}
+
+model MailConfig {
+  id            String   @id @default("default")
+  host          String
+  port          Int      @default(587)
+  secure        Boolean  @default(false)
+  username      String
+  encryptedPass String   // AES-256-GCM encrypted using JWT_SECRET / APP_ENCRYPTION_KEY
+  fromName      String
+  fromEmail     String
+  isEnabled     Boolean  @default(true)
+  updatedAt     DateTime @updatedAt
+
+  @@map("mail_configs")
 }

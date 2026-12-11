@@ -45,6 +45,11 @@ export const envSchema = z.object({
   SMTP_FROM: z.string().default('noreply@fde-core.local'),
   SMTP_SECURE: booleanString(false),
 
+  APP_ENCRYPTION_KEY: z.string().optional().default(''),
+  VAPID_PUBLIC_KEY: z.string().optional().default(''),
+  VAPID_PRIVATE_KEY: z.string().optional().default(''),
+  VAPID_SUBJECT: z.string().optional().default('mailto:admin@fde-core.local'),
+
   OBSERVE_APP_KEY: z.string().optional().default(''),
   OBSERVE_APP_SECRET: z.string().optional().default(''),
 

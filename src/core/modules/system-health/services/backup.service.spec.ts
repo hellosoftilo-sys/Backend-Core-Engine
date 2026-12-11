@@ -5,7 +5,9 @@ import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { gunzip, gzip } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Prisma } from '../../../../generated/prisma/client.js';
 import type { PrismaService } from '../../../database/prisma.service.js';
+import * as prismaDmmfOrderUtil from '../utils/prisma-dmmf-order.util.js';
 import { BackupService, type BackupSnapshot } from './backup.service.js';
 
 const gzipAsync = promisify(gzip);
@@ -22,12 +24,20 @@ describe('BackupService', () => {
       createMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     permission: {
-      findMany: vi.fn().mockResolvedValue([{ id: 'perm-1', key: 'system.manage' }]),
+      findMany: vi
+        .fn()
+        .mockResolvedValue([{ id: 'perm-1', key: 'system.manage' }]),
       deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
       createMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     user: {
-      findMany: vi.fn().mockResolvedValue([{ id: 'user-1', email: 'a@b.com' }]),
+      findMany: vi.fn().mockResolvedValue([
+        {
+          id: 'user-1',
+          email: 'a@b.com',
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+      ]),
       deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
       createMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
@@ -43,20 +53,49 @@ describe('BackupService', () => {
     },
     auditLog: {
       findMany: vi.fn().mockResolvedValue([
-        { id: 'log-1', action: 'POST', oldData: null, newData: { ok: true } },
+        {
+          id: 'log-1',
+          action: 'POST',
+          oldData: null,
+          newData: { ok: true },
+          createdAt: new Date('2026-01-02T00:00:00.000Z'),
+        },
       ]),
       deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
       createMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
+    notification: {
+      findMany: vi.fn().mockResolvedValue([
+        { id: 'notif-1', userId: 'user-1', title: 'Hi', metadata: null },
+      ]),
+      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
+      createMany: vi.fn().mockResolvedValue({ count: 1 }),
+    },
+    pushSubscription: {
+      findMany: vi.fn().mockResolvedValue([]),
+      deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+      createMany: vi.fn().mockResolvedValue({ count: 0 }),
+    },
+    emailTemplate: {
+      findMany: vi.fn().mockResolvedValue([]),
+      deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+      createMany: vi.fn().mockResolvedValue({ count: 0 }),
+    },
+    mailConfig: {
+      findMany: vi.fn().mockResolvedValue([]),
+      deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+      createMany: vi.fn().mockResolvedValue({ count: 0 }),
+    },
   });
 
-  const createMockPrisma = (tx = createMockTx()) =>
+  const createMockPrisma = <T extends Record<string, unknown>>(tx: T) =>
     ({
+      ...tx,
       $transaction: vi.fn(
-        async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx),
+        async (fn: (client: T) => Promise<unknown>) => fn(tx),
       ),
       __tx: tx,
-    }) as unknown as PrismaService & { __tx: typeof tx };
+    }) as unknown as PrismaService & { __tx: T };
 
   beforeEach(async () => {
     originalBackupDir = process.env.BACKUP_DIR;
@@ -74,8 +113,8 @@ describe('BackupService', () => {
     vi.restoreAllMocks();
   });
 
-  it('creates a gzipped JSON snapshot and lists it', async () => {
-    const prisma = createMockPrisma();
+  it('creates a dynamic gzipped JSON snapshot with modelOrder and lists it', async () => {
+    const prisma = createMockPrisma(createMockTx());
     const service = new BackupService(prisma);
 
     const meta = await service.createBackup('manual');
@@ -83,12 +122,16 @@ describe('BackupService', () => {
     expect(meta.filename).toMatch(/^backup-manual-.*\.json\.gz$/);
     expect(meta.trigger).toBe('manual');
     expect(meta.recordCounts).toEqual({
-      customRoles: 1,
-      permissions: 1,
-      users: 1,
-      rolePermissions: 0,
-      userPermissions: 0,
-      auditLogs: 1,
+      customRole: 1,
+      permission: 1,
+      emailTemplate: 0,
+      mailConfig: 0,
+      user: 1,
+      rolePermission: 0,
+      userPermission: 0,
+      auditLog: 1,
+      notification: 1,
+      pushSubscription: 0,
     });
 
     const compressed = await fs.readFile(path.join(tempDir, meta.filename));
@@ -96,30 +139,279 @@ describe('BackupService', () => {
       (await gunzipAsync(compressed)).toString('utf8'),
     ) as BackupSnapshot;
     expect(parsed.version).toBe(1);
-    expect(parsed.tables.users).toHaveLength(1);
+    expect(parsed.modelOrder).toBeDefined();
+    expect(parsed.modelOrder!.indexOf('customRole')).toBeLessThan(
+      parsed.modelOrder!.indexOf('user'),
+    );
+    expect(parsed.modelOrder!.indexOf('user')).toBeLessThan(
+      parsed.modelOrder!.indexOf('auditLog'),
+    );
+    expect(parsed.tables.user).toHaveLength(1);
+    expect(parsed.tables.notification).toHaveLength(1);
 
     const list = await service.listBackups();
     expect(list).toHaveLength(1);
     expect(list[0].filename).toBe(meta.filename);
   });
 
-  it('restores a valid snapshot inside a transaction', async () => {
-    const prisma = createMockPrisma();
+  it('restores a valid snapshot in FK-safe order and converts DateTime and Json null fields', async () => {
+    const tx = createMockTx();
+    const callOrder: string[] = [];
+
+    for (const [key, delegate] of Object.entries(tx)) {
+      const origDelete = delegate.deleteMany;
+      delegate.deleteMany = vi.fn(async () => {
+        callOrder.push(`delete:${key}`);
+        return origDelete();
+      });
+      const origCreate = delegate.createMany;
+      delegate.createMany = vi.fn(async (args?: unknown) => {
+        callOrder.push(`create:${key}`);
+        return origCreate(args as never);
+      });
+    }
+
+    const prisma = createMockPrisma(tx);
     const service = new BackupService(prisma);
 
     const meta = await service.createBackup('manual');
     const result = await service.restoreBackup(meta.filename);
 
     expect(result.filename).toBe(meta.filename);
-    expect(result.recordCounts.users).toBe(1);
-    expect(prisma.__tx.auditLog.deleteMany).toHaveBeenCalledTimes(1);
+    expect(result.recordCounts.user).toBe(1);
+    expect(result.recordCounts.notification).toBe(1);
+
+    // Children deleted before parents
+    expect(callOrder.indexOf('delete:auditLog')).toBeLessThan(
+      callOrder.indexOf('delete:user'),
+    );
+    expect(callOrder.indexOf('delete:user')).toBeLessThan(
+      callOrder.indexOf('delete:customRole'),
+    );
+
+    // Parents created before children
+    expect(callOrder.indexOf('create:customRole')).toBeLessThan(
+      callOrder.indexOf('create:user'),
+    );
+    expect(callOrder.indexOf('create:user')).toBeLessThan(
+      callOrder.indexOf('create:auditLog'),
+    );
+
+    // DateTime strings converted back to Date instances
+    const userCreateArg = tx.user.createMany.mock.calls[0][0] as {
+      data: Array<{ createdAt: unknown }>;
+    };
+    expect(userCreateArg.data[0].createdAt).toBeInstanceOf(Date);
+
+    // Json null converted to Prisma.DbNull
+    const auditCreateArg = tx.auditLog.createMany.mock.calls[0][0] as {
+      data: Array<{ oldData: unknown; newData: unknown }>;
+    };
+    expect(auditCreateArg.data[0].oldData).toBe(Prisma.DbNull);
+    expect(auditCreateArg.data[0].newData).toEqual({ ok: true });
+  });
+
+  it('gracefully skips unknown or legacy table keys during restore', async () => {
+    const prisma = createMockPrisma(createMockTx());
+    const service = new BackupService(prisma);
+
+    const legacyFilename = 'backup-manual-legacy.json.gz';
+    const snapshot: BackupSnapshot = {
+      version: 1,
+      createdAt: new Date().toISOString(),
+      trigger: 'manual',
+      tables: {
+        customRole: [{ id: 'role-1', name: 'Manager' }],
+        removedLegacyTable: [{ id: 'old-1' }],
+      },
+    };
+    await fs.writeFile(
+      path.join(tempDir, legacyFilename),
+      await gzipAsync(Buffer.from(JSON.stringify(snapshot))),
+    );
+
+    const result = await service.restoreBackup(legacyFilename);
+
+    expect(result.recordCounts).toEqual({ customRole: 1 });
     expect(prisma.__tx.customRole.deleteMany).toHaveBeenCalledTimes(1);
     expect(prisma.__tx.customRole.createMany).toHaveBeenCalledTimes(1);
-    expect(prisma.__tx.auditLog.createMany).toHaveBeenCalledTimes(1);
+    // Tables not in the snapshot are not wiped
+    expect(prisma.__tx.user.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('supports simulated custom models and two-pass self-referential restore', async () => {
+    const callOrder: string[] = [];
+    const customTx = {
+      category: {
+        findMany: vi.fn().mockResolvedValue([
+          { id: 'cat-child', name: 'Laptops', parentId: 'cat-root' },
+          { id: 'cat-root', name: 'Electronics', parentId: null },
+        ]),
+        deleteMany: vi.fn(async () => {
+          callOrder.push('delete:category');
+          return { count: 2 };
+        }),
+        createMany: vi.fn(async () => {
+          callOrder.push('create:category');
+          return { count: 2 };
+        }),
+        update: vi.fn(async () => {
+          callOrder.push('update:category');
+          return {};
+        }),
+      },
+      customer: {
+        findMany: vi.fn().mockResolvedValue([{ id: 'cust-1', name: 'Acme' }]),
+        deleteMany: vi.fn(async () => {
+          callOrder.push('delete:customer');
+          return { count: 1 };
+        }),
+        createMany: vi.fn(async () => {
+          callOrder.push('create:customer');
+          return { count: 1 };
+        }),
+      },
+      invoice: {
+        findMany: vi
+          .fn()
+          .mockResolvedValue([
+            { id: 'inv-1', customerId: 'cust-1', issuedAt: '2026-02-01T00:00:00.000Z' },
+          ]),
+        deleteMany: vi.fn(async () => {
+          callOrder.push('delete:invoice');
+          return { count: 1 };
+        }),
+        createMany: vi.fn(async () => {
+          callOrder.push('create:invoice');
+          return { count: 1 };
+        }),
+      },
+      invoiceItem: {
+        findMany: vi
+          .fn()
+          .mockResolvedValue([{ id: 'item-1', invoiceId: 'inv-1', qty: 2 }]),
+        deleteMany: vi.fn(async () => {
+          callOrder.push('delete:invoiceItem');
+          return { count: 1 };
+        }),
+        createMany: vi.fn(async () => {
+          callOrder.push('create:invoiceItem');
+          return { count: 1 };
+        }),
+      },
+    };
+
+    vi.spyOn(prismaDmmfOrderUtil, 'buildPrismaDependencyPlan').mockReturnValue({
+      models: [
+        {
+          modelName: 'Category',
+          delegateKey: 'category',
+          dateTimeFields: [],
+          jsonFields: [],
+          selfReferenceFields: ['parentId'],
+          primaryKeyFields: ['id'],
+        },
+        {
+          modelName: 'Customer',
+          delegateKey: 'customer',
+          dateTimeFields: [],
+          jsonFields: [],
+          selfReferenceFields: [],
+          primaryKeyFields: ['id'],
+        },
+        {
+          modelName: 'Invoice',
+          delegateKey: 'invoice',
+          dateTimeFields: ['issuedAt'],
+          jsonFields: [],
+          selfReferenceFields: [],
+          primaryKeyFields: ['id'],
+        },
+        {
+          modelName: 'InvoiceItem',
+          delegateKey: 'invoiceItem',
+          dateTimeFields: [],
+          jsonFields: [],
+          selfReferenceFields: [],
+          primaryKeyFields: ['id'],
+        },
+      ],
+      insertOrder: ['category', 'customer', 'invoice', 'invoiceItem'],
+      deleteOrder: ['invoiceItem', 'invoice', 'customer', 'category'],
+      byDelegateKey: {
+        category: {
+          modelName: 'Category',
+          delegateKey: 'category',
+          dateTimeFields: [],
+          jsonFields: [],
+          selfReferenceFields: ['parentId'],
+          primaryKeyFields: ['id'],
+        },
+        customer: {
+          modelName: 'Customer',
+          delegateKey: 'customer',
+          dateTimeFields: [],
+          jsonFields: [],
+          selfReferenceFields: [],
+          primaryKeyFields: ['id'],
+        },
+        invoice: {
+          modelName: 'Invoice',
+          delegateKey: 'invoice',
+          dateTimeFields: ['issuedAt'],
+          jsonFields: [],
+          selfReferenceFields: [],
+          primaryKeyFields: ['id'],
+        },
+        invoiceItem: {
+          modelName: 'InvoiceItem',
+          delegateKey: 'invoiceItem',
+          dateTimeFields: [],
+          jsonFields: [],
+          selfReferenceFields: [],
+          primaryKeyFields: ['id'],
+        },
+      },
+    });
+
+    const prisma = createMockPrisma(customTx);
+    const service = new BackupService(prisma);
+
+    const meta = await service.createBackup('manual');
+    expect(meta.recordCounts).toEqual({
+      category: 2,
+      customer: 1,
+      invoice: 1,
+      invoiceItem: 1,
+    });
+
+    await service.restoreBackup(meta.filename);
+
+    expect(callOrder).toEqual([
+      'delete:invoiceItem',
+      'delete:invoice',
+      'delete:customer',
+      'delete:category',
+      'create:category',
+      'update:category',
+      'create:customer',
+      'create:invoice',
+      'create:invoiceItem',
+    ]);
+
+    // First pass inserts self-FK as null, second pass updates parentId
+    const categoryCreateArg = customTx.category.createMany.mock.calls[0][0] as {
+      data: Array<{ id: string; parentId: string | null }>;
+    };
+    expect(categoryCreateArg.data[0].parentId).toBeNull();
+    expect(customTx.category.update).toHaveBeenCalledWith({
+      where: { id: 'cat-child' },
+      data: { parentId: 'cat-root' },
+    });
   });
 
   it('rejects path traversal and missing backup files', async () => {
-    const prisma = createMockPrisma();
+    const prisma = createMockPrisma(createMockTx());
     const service = new BackupService(prisma);
 
     await expect(service.getBackupStream('../evil.json.gz')).rejects.toThrow(
@@ -131,7 +423,7 @@ describe('BackupService', () => {
   });
 
   it('rejects corrupt or invalid snapshot archives during restore', async () => {
-    const prisma = createMockPrisma();
+    const prisma = createMockPrisma(createMockTx());
     const service = new BackupService(prisma);
 
     const corruptName = 'backup-manual-corrupt.json.gz';
@@ -146,7 +438,7 @@ describe('BackupService', () => {
   });
 
   it('deletes backups older than 7 days during retention cleanup', async () => {
-    const prisma = createMockPrisma();
+    const prisma = createMockPrisma(createMockTx());
     const service = new BackupService(prisma);
 
     const oldFile = path.join(tempDir, 'backup-scheduled-old.json.gz');
