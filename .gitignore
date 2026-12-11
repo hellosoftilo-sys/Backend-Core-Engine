@@ -10,6 +10,7 @@
 /*.tsbuildinfo
 /src/generated/prisma
 /backups
+/logs
 
 # dependencies
 /node_modules

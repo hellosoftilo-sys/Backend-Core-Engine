@@ -1,0 +1,59 @@
+# Production Nginx Reverse Proxy Template for fde-core-api
+# Copy to: /etc/nginx/sites-available/api.yourdomain.com
+# Enable:  sudo ln -s /etc/nginx/sites-available/api.yourdomain.com /etc/nginx/sites-enabled/
+# Test:    sudo nginx -t && sudo systemctl reload nginx
+# SSL:     sudo certbot --nginx -d api.yourdomain.com
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name api.yourdomain.com;
+
+    # Allow media uploads and backup/restore payloads up to 25 MB
+    client_max_body_size 25M;
+
+    # Defense-in-depth: block any public HTTP access to local backup archives
+    location ^~ /backups/ {
+        deny all;
+        return 403;
+    }
+
+    # Serve uploaded media directly from disk without hitting Node.js
+    location /uploads/ {
+        alias /var/www/fde-core-api/uploads/;
+        try_files $uri =404;
+        expires 30d;
+        add_header Cache-Control "public, immutable";
+        access_log off;
+    }
+
+    # Health check endpoint (excluded from /api/v1 global prefix)
+    location = /health {
+        proxy_pass http://127.0.0.1:4000/health;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        access_log off;
+    }
+
+    # Reverse proxy API traffic (supports REST, WebSockets, and SSE streams)
+    location /api {
+        proxy_pass http://127.0.0.1:4000;
+        proxy_http_version 1.1;
+
+        # WebSocket / SSE upgrade & streaming headers
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 86400s;
+
+        # Real client IP & protocol forwarding
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
