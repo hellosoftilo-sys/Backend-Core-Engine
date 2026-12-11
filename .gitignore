@@ -9,6 +9,7 @@
 /out-tsc
 /*.tsbuildinfo
 /src/generated/prisma
+/backups
 
 # dependencies
 /node_modules
