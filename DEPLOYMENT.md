@@ -126,3 +126,18 @@ This pulls `main`, installs frozen dependencies, runs Prisma migrations, regener
 - **CORS:** Set `FRONTEND_URL` in `.env` to your Vercel production domain (and preview/custom domains, comma-separated) so NestJS allows credentialed requests.
 - **Auth Cookies:** If the frontend and API share a root domain (e.g. `app.yourdomain.com` and `api.yourdomain.com`), set `COOKIE_DOMAIN=.yourdomain.com` and `COOKIE_SECURE=true`.
 - **Static Uploads & Backups:** Nginx serves `/uploads/` directly with 30-day caching and blocks `/backups/` with `403 Forbidden`.
+
+---
+
+## 8. GitHub Actions CI/CD Setup
+
+The workflow at `.github/workflows/ci-cd.yml` runs `verify` (install, Prisma generate, lint, build, and Vitest) on every `push` and `pull_request` to `main`.
+
+On `push` to `main`, the `deploy` job runs automatically **only when** `VPS_HOST` is configured in **Settings → Secrets and variables → Actions**; otherwise, it logs a skip message and exits cleanly. Add these 4 repository secrets to enable one-push production deployment:
+
+| Secret | Description | Example |
+| --- | --- | --- |
+| `VPS_HOST` | Public IP or hostname of the Ubuntu VPS | `203.0.113.10` |
+| `VPS_USER` | SSH user with access to the app directory and PM2 | `ubuntu` |
+| `VPS_SSH_KEY` | Private SSH key (PEM/OpenSSH) matching `~/.ssh/authorized_keys` on the VPS | `-----BEGIN OPENSSH PRIVATE KEY-----...` |
+| `VPS_APP_DIR` | Absolute path to the cloned backend repository on the VPS | `/var/www/fde-core-api` |
